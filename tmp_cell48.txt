@@ -1,0 +1,180 @@
+# ----------
+
+#  Training
+
+# ----------
+
+
+
+losses = []
+
+use_amp = device.type == "cuda"
+
+scaler_G = torch.cuda.amp.GradScaler(enabled=use_amp)
+
+scaler_D = torch.cuda.amp.GradScaler(enabled=use_amp)
+
+
+
+if device.type == "cuda":
+
+    torch.backends.cudnn.benchmark = True
+
+
+
+# Initialize weights
+
+generator.apply(weights_init_normal)
+
+discriminator.apply(weights_init_normal)
+
+
+
+# train the network
+
+discriminator.train()
+
+generator.train()
+
+print_every = 400
+
+
+
+for epoch in range(num_epochs):
+
+    for i, batch in enumerate(dataloader):
+
+        # Model inputs
+
+        images, masks = batch
+
+        images = images.to(device, non_blocking=use_amp)
+
+        masks = masks.to(device, non_blocking=use_amp)
+
+
+
+        # Discriminator labels
+
+        valid = torch.ones((images.size(0), *patch_size), requires_grad=False, device=device)
+
+        fake = torch.zeros((images.size(0), *patch_size), requires_grad=False, device=device)
+
+
+
+              # ------------------
+
+        #  Train Generators
+
+        # ------------------
+
+
+
+        optimizer_G.zero_grad(set_to_none=True)
+
+
+
+        # 1. Génération de l'image fake à partir de la condition (le masque)
+
+        with torch.cuda.amp.autocast(enabled=use_amp):
+
+            generated_images = generator(masks)
+
+
+
+        # GAN loss
+
+        # Le générateur essaie de tromper le discriminateur en lui faisant 
+
+        # croire que "generated_images" est vrai, d'où la cible "valid"
+
+            pred_fake = discriminator(generated_images, masks)
+
+            loss_GAN = criterion_GAN(pred_fake, valid)
+
+
+
+        # Pixel-wise loss
+
+        # La perte L1 mesure l'écart absolu moyen au pixel près 
+
+        # entre l'image générée et la vraie image cible
+
+            loss_pixel = criterion_pixelwise(generated_images, images)
+
+
+
+        # Total loss
+
+        # Total = loss GAN + lambda * loss pixel
+
+            loss_G = loss_GAN + lambda_pixel * loss_pixel
+
+
+
+
+
+
+
+        scaler_G.scale(loss_G).backward()
+
+        scaler_G.step(optimizer_G)
+
+        scaler_G.update()
+
+
+
+        # ---------------------
+
+        #  Train Discriminator
+
+        # ---------------------
+
+
+
+        optimizer_D.zero_grad(set_to_none=True)
+
+
+
+        with torch.cuda.amp.autocast(enabled=use_amp):
+
+            pred_real = discriminator(images, masks)
+
+            loss_real = criterion_GAN(pred_real, valid)
+
+            pred_fake = discriminator(generated_images.detach(), masks)
+
+            loss_fake = criterion_GAN(pred_fake, fake)
+
+            loss_D = 0.5 * (loss_real + loss_fake)
+
+
+
+        scaler_D.scale(loss_D).backward()
+
+        scaler_D.step(optimizer_D)
+
+        scaler_D.update()
+
+        
+
+        # Print some loss stats
+
+        if i % print_every == 0:
+
+            print(f'Epoch [{epoch+1}/{num_epochs}][{i}/{len(dataloader)}] | d_loss: {loss_D.item():6.4f} | g_loss: {loss_G.item():6.4f} | device: {device}')
+
+
+
+    # Keep track of discriminator loss and generator loss
+
+    losses.append((loss_D.item(), loss_G.item()))
+
+        
+
+    if (epoch + 1) % 100 == 0:
+
+        print('Saving model...')
+
+        save_model(epoch+1, loss_D, loss_G)
+
